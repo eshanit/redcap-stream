@@ -22,3 +22,5 @@ yarn-error.log
 /.nova
 /.vscode
 /.zed
+/docs/redcap.sql
+/docs/redcap_met.sql
