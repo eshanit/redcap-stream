@@ -209,7 +209,7 @@ class IndicatorService
               COUNT(DISTINCT CASE WHEN p.vl_done = '1' AND p.vl_detected = '0' AND {$this->periodCond($vlDate)} AND {$this->ageCond($vlDate)} THEN p.record END) AS tnd,
               COUNT(DISTINCT CASE WHEN p.vl_detected IN ('0', '1') AND {$this->periodCond($vlDate)} AND {$this->ageCond($vlDate)} THEN p.record END) AS vl_resulted,
               COUNT(DISTINCT CASE WHEN p.vl_detected IN ('0', '1') AND (p.vl_detected = '0' OR ({$vlNumeric} AND CAST(p.vl_result AS DECIMAL(14,2)) <= 1000)) AND {$this->periodCond($vlDate)} AND {$this->ageCond($vlDate)} THEN p.record END) AS suppressed,
-              COUNT(DISTINCT CASE WHEN {$vlNumeric} AND CAST(p.vl_result AS UNSIGNED) >= 1000 AND {$this->periodCond($vlDate)} AND {$this->ageCond($vlDate)} THEN p.record END) AS vl_high
+              COUNT(DISTINCT CASE WHEN {$vlNumeric} AND CAST(p.vl_result AS DECIMAL(14,2)) > 1000 AND {$this->periodCond($vlDate)} AND {$this->ageCond($vlDate)} THEN p.record END) AS vl_high
             FROM artp p
             JOIN demog d ON d.record = p.record
         ", $bind);

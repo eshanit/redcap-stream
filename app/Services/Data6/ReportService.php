@@ -631,7 +631,7 @@ class ReportService
                 'den' => "SELECT record, {$vlDate} AS ref_date FROM ({$art()}) p WHERE p.vl_detected IN ('0', '1')"],
             'art_vl_high' => ['mode' => 'distinct',
                 'sql' => "SELECT record, {$vlDate} AS ref_date FROM ({$art()}) p
-                          WHERE p.vl_result REGEXP '{$numRe}' AND CAST(p.vl_result AS UNSIGNED) >= 1000"],
+                          WHERE p.vl_result REGEXP '{$numRe}' AND CAST(p.vl_result AS DECIMAL(14,2)) > 1000"],
 
             'anc_new' => ['mode' => 'distinct',
                 'sql' => "SELECT record, reg_date AS ref_date FROM ({$ancr()}) p WHERE p.first_booking = '1'"],

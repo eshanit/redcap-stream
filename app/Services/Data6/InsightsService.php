@@ -383,7 +383,7 @@ class InsightsService
     // SQL-based cascades
     // ------------------------------------------------------------------
 
-    /** Tested (all entry points) -> positive -> linked to ART -> VL tested -> suppressed, with time to ART. */
+    /** Tested (all entry points) -> positive -> linked to ART -> VL result -> suppressed (AHP016 rule), with time to ART. */
     private function hivCascade(): array
     {
         [$demog, $bind] = $this->demogSql();
@@ -394,7 +394,7 @@ class InsightsService
         $prep = $this->pivotSql(self::$P_ALL, ['tested' => 'prep_hiv_test', 'test_date' => 'prep_visit_date', 'result' => 'prep_hiv_test_results']);
         $anc = $this->pivotSql(self::$P_ALL, ['result' => 'anc_hiv_test_results', 'test_date' => 'anc_date']);
         $artr = $this->pivotSql(self::$P_ALL, ['first_test' => 'artr_first_hiv_test', 'reg_date' => 'artr_registration_date']);
-        $art = $this->pivotSql(self::$P_ALL, ['visit_date' => 'art_review_date', 'vl_done' => 'art_viral_load', 'vl_detected' => 'art_vl_detected', 'vl_result' => 'art_vl_result', 'vl_date' => 'art_vl_collect_date']);
+        $art = $this->pivotSql(self::$P_ALL, ['visit_date' => 'art_review_date', 'vl_detected' => 'art_vl_detected', 'vl_result' => 'art_vl_result', 'vl_date' => 'art_vl_collect_date']);
 
         $rows = DB::select("
             WITH demog AS ({$demog}),
@@ -425,15 +425,15 @@ class InsightsService
             ),
             vl AS (
                 SELECT v.record,
-                       MAX(v.vl_done = '1') AS vl_tested,
-                       MAX(v.vl_done = '1' AND (v.vl_detected = '0' OR (v.vl_result REGEXP '".self::$NUM_RE."' AND CAST(v.vl_result AS UNSIGNED) < 1000))) AS suppressed
+                       MAX(v.vl_detected IN ('0', '1')) AS vl_resulted,
+                       MAX(v.vl_detected IN ('0', '1') AND (v.vl_detected = '0' OR (v.vl_result REGEXP '".self::$NUM_RE."' AND CAST(v.vl_result AS DECIMAL(14,2)) <= 1000))) AS suppressed
                 FROM ({$art}) v JOIN pos p ON p.record = v.record
                 WHERE COALESCE(NULLIF(v.vl_date, ''), v.visit_date) >= p.pos_date
                 GROUP BY v.record
             )
             SELECT (SELECT COUNT(*) FROM tested) AS tested_total,
                    p.record, p.pos_date, p.hts_init, a.first_art,
-                   COALESCE(vl.vl_tested, 0) AS vl_tested, COALESCE(vl.suppressed, 0) AS suppressed,
+                   COALESCE(vl.vl_resulted, 0) AS vl_resulted, COALESCE(vl.suppressed, 0) AS suppressed,
                    COALESCE(NULLIF(d.facility, ''), 'Unknown') AS facility,
                    CASE d.gender WHEN '1' THEN 'Male' WHEN '2' THEN 'Female' ELSE 'Unknown' END AS sex,
                    CASE WHEN TIMESTAMPDIFF(YEAR, d.dob, p.pos_date) BETWEEN 10 AND 14 THEN '10-14' ELSE '15-19' END AS age_band
@@ -460,7 +460,7 @@ class InsightsService
 
         $positives = count($rows);
         $linked = 0;
-        $vlTested = 0;
+        $vlResulted = 0;
         $suppressed = 0;
         $days = [];
         $timeBuckets = ['Same day' => 0, '1-7 days' => 0, '8-30 days' => 0, '31-90 days' => 0, 'Over 90 days' => 0, 'Not linked' => 0];
@@ -469,7 +469,7 @@ class InsightsService
         foreach ($rows as $r) {
             $isLinked = $r->first_art !== null || (int) $r->hts_init === 1;
             $linked += $isLinked ? 1 : 0;
-            $vlTested += (int) $r->vl_tested;
+            $vlResulted += (int) $r->vl_resulted;
             $suppressed += (int) $r->suppressed;
 
             if ($r->first_art !== null) {
@@ -505,15 +505,15 @@ class InsightsService
                 ['label' => 'Tested for HIV (all entry points)', 'count' => (int) $testedTotal, 'pct_of_previous' => null],
                 ['label' => 'Tested positive', 'count' => $positives, 'pct_of_previous' => $pct($positives, (int) $testedTotal)],
                 ['label' => 'Linked to ART / HIV care', 'count' => $linked, 'pct_of_previous' => $pct($linked, $positives)],
-                ['label' => 'Viral load tested after diagnosis', 'count' => $vlTested, 'pct_of_previous' => $pct($vlTested, $linked)],
-                ['label' => 'Virally suppressed', 'count' => $suppressed, 'pct_of_previous' => $pct($suppressed, $vlTested)],
+                ['label' => 'Viral load result after diagnosis', 'count' => $vlResulted, 'pct_of_previous' => $pct($vlResulted, $linked)],
+                ['label' => 'Virally suppressed', 'count' => $suppressed, 'pct_of_previous' => $pct($suppressed, $vlResulted)],
             ],
             'linkage_pct' => $pct($linked, $positives),
             'median_days_to_art' => $days ? $days[intdiv(count($days), 2)] : null,
             'time_to_art' => array_map(fn ($k, $v) => ['label' => $k, 'count' => $v], array_keys($timeBuckets), $timeBuckets),
             'time_to_art_distribution' => $this->fiveNumberSummary($days),
             'linkage_by' => $dimRows,
-            'note' => 'Linkage = an OI/ART registration or visit on/after the positive test (30-day tolerance for entry-date discrepancies), or ART initiation recorded in the HTS register. Positive = first positive result in the period across HTS, STI, PrEP, ANC and OI/ART registers.',
+            'note' => 'Linkage = an OI/ART registration or visit on/after the positive test (30-day tolerance for entry-date discrepancies), or ART initiation recorded in the HTS register. Positive = first positive result in the period across HTS, STI, PrEP, ANC and OI/ART registers. Viral load result = art_vl_detected answered (0 or 1) on/after the positive test; suppressed = target not detected, or a numeric result of 1000 copies/mL or less (same rule as AHP016).',
         ];
     }
 
