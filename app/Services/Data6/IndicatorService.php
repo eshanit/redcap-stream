@@ -260,9 +260,10 @@ class IndicatorService
         // dropped entirely - not counted toward either indicator.
         //
         // AHP009 retained: art_final_outcome = '1' (Active on treatment) at
-        // that latest visit, AND - for clients with more than one visit -
-        // the (n-1)th visit's art_next_review_date isn't 28+ days before
-        // the nth (latest) visit's actual art_review_date (an
+        // that latest visit, the latest art_next_review_date is not 28+
+        // days overdue relative to `to`, AND - for clients with more than
+        // one visit - the (n-1)th visit's art_next_review_date isn't 28+
+        // days before the nth (latest) visit's actual art_review_date (an
         // independently-computed check that doesn't rely solely on the
         // clinician having updated art_final_outcome). Visit count `n` is
         // derived from actual dated art_review_date rows, not the
@@ -297,6 +298,8 @@ class IndicatorService
               SUM(CASE WHEN l.outcome = '1'
                         AND NOT (l.n > 1 AND l.prev_next_visit REGEXP '".self::$DATE_RE."'
                                  AND DATEDIFF(l.visit_date, l.prev_next_visit) >= 28)
+                        AND l.next_visit REGEXP '".self::$DATE_RE."'
+                        AND DATE_ADD(l.next_visit, INTERVAL 28 DAY) >= '{$this->to}'
                        THEN 1 ELSE 0 END) AS retained,
               SUM(CASE WHEN (l.outcome IS NULL OR l.outcome NOT IN ('4', '5', '6'))
                         AND (

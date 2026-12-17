@@ -576,6 +576,8 @@ class ReportService
                            CASE WHEN l.outcome = '1'
                                  AND NOT (l.n > 1 AND l.prev_next_visit REGEXP '{$dateRe}'
                                           AND DATEDIFF(l.visit_date, l.prev_next_visit) >= 28)
+                                 AND l.next_visit REGEXP '{$dateRe}'
+                                 AND DATE_ADD(l.next_visit, INTERVAL 28 DAY) >= '{$this->to}'
                                 THEN 1 ELSE 0 END AS flag
                     FROM latest l
                     JOIN reg r ON r.record = l.record
