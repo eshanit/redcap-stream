@@ -45,6 +45,7 @@ class InsightsService
         $this->to = $to;
         $this->district = $district;
         $this->facility = $facility;
+        $this->materializeDemog();
 
         $profiles = $this->profiles();
 
@@ -77,11 +78,10 @@ class InsightsService
      */
     private function profiles(): array
     {
-        [$demog, $bind] = $this->demogSql();
         $enc = $this->encountersSql();
 
         $rows = DB::select("
-            WITH demog AS ({$demog}), enc AS ({$enc}),
+            WITH enc AS ({$enc}),
             firsts AS (SELECT record, MIN(visit_date) AS first_ever FROM enc GROUP BY record),
             dated AS (
                 SELECT e.record, e.instrument, e.visit_date FROM enc e WHERE {$this->periodCond('e.visit_date')}
@@ -104,7 +104,7 @@ class InsightsService
             LEFT JOIN firsts f ON f.record = s.record
             WHERE {$this->ageAtPeriodEnd()}
             ORDER BY s.record, s.visit_date
-        ", $bind);
+        ");
 
         $profiles = [];
         foreach ($rows as $r) {
@@ -386,6 +386,8 @@ class InsightsService
     /** Tested (all entry points) -> positive -> linked to ART -> VL result -> suppressed (AHP016 rule), with time to ART. */
     private function hivCascade(): array
     {
+        // Uses demog three times, which MySQL does not allow for a temporary
+        // table - so this query alone still embeds demogSql() as a CTE.
         [$demog, $bind] = $this->demogSql();
         $dateRe = self::$DATE_RE;
 
@@ -551,14 +553,13 @@ class InsightsService
 
     private function prepCascade(): array
     {
-        [$demog, $bind] = $this->demogSql();
         $prepr = $this->pivotSql(self::$P_ALL, [
             'reg_date' => 'prepr_date', 'screened' => 'prepr_screened', 'outcome' => 'prepr_screen_outcome',
             'visit_status' => 'prepr_visit_status', 'initiate' => 'prepr_prep_initiate', 'sti_screen' => 'prepr_sti_screening',
         ]);
 
         $r = DB::selectOne("
-            WITH demog AS ({$demog}), p AS ({$prepr})
+            WITH p AS ({$prepr})
             SELECT COUNT(DISTINCT CASE WHEN p.screened = '1' THEN p.record END) AS screened,
                    COUNT(DISTINCT CASE WHEN p.screened = '1' AND p.outcome = 'E' THEN p.record END) AS eligible,
                    COUNT(DISTINCT CASE WHEN p.visit_status = 'N' OR p.initiate = '1' THEN p.record END) AS initiated,
@@ -568,7 +569,7 @@ class InsightsService
                    COUNT(DISTINCT p.record) AS registered
             FROM p JOIN demog d ON d.record = p.record
             WHERE {$this->periodCond('p.reg_date')} AND {$this->ageCond('p.reg_date')}
-        ", $bind);
+        ");
 
         $pct = fn ($n, $d) => $d > 0 ? round($n / $d * 100, 1) : null;
 
@@ -592,26 +593,25 @@ class InsightsService
 
     private function ancContinuum(array $profiles): array
     {
-        [$demog, $bind] = $this->demogSql();
         $ancr = $this->pivotSql(self::$P_ALL, ['reg_date' => 'ancr_date', 'first_booking' => 'ancr_first_booking', 'hiv_prior' => 'ancr_hiv_prior']);
         $pncr = $this->pivotSql(self::$P_ALL, ['reg_date' => 'pncr_date', 'hiv_post' => 'pncr_hiv_status_post', 'on_art' => 'pncr_hiv_status_art', 'place' => 'pncr_place_of_delivery']);
 
+        $booked = DB::selectOne("
+            WITH a AS ({$ancr})
+            SELECT COUNT(DISTINCT a.record) AS bookings,
+                   COUNT(DISTINCT CASE WHEN a.hiv_prior IN ('0','1') THEN a.record END) AS bookings_hiv_known
+            FROM a JOIN demog d ON d.record = a.record
+            WHERE a.first_booking = '1' AND {$this->periodCond('a.reg_date')} AND {$this->ageCond('a.reg_date')}
+        ");
         $r = DB::selectOne("
-            WITH demog AS ({$demog}), a AS ({$ancr}), b AS ({$pncr})
-            SELECT
-              (SELECT COUNT(DISTINCT a.record) FROM a JOIN demog d ON d.record = a.record
-                WHERE a.first_booking = '1' AND {$this->periodCond('a.reg_date')} AND {$this->ageCond('a.reg_date')}) AS bookings,
-              (SELECT COUNT(DISTINCT a.record) FROM a JOIN demog d ON d.record = a.record
-                WHERE a.first_booking = '1' AND a.hiv_prior IN ('0','1') AND {$this->periodCond('a.reg_date')} AND {$this->ageCond('a.reg_date')}) AS bookings_hiv_known,
-              (SELECT COUNT(DISTINCT b.record) FROM b JOIN demog d ON d.record = b.record
-                WHERE {$this->periodCond('b.reg_date')} AND {$this->ageCond('b.reg_date')}) AS deliveries,
-              (SELECT COUNT(DISTINCT b.record) FROM b JOIN demog d ON d.record = b.record
-                WHERE b.place = '1' AND {$this->periodCond('b.reg_date')} AND {$this->ageCond('b.reg_date')}) AS institutional,
-              (SELECT COUNT(DISTINCT b.record) FROM b JOIN demog d ON d.record = b.record
-                WHERE b.hiv_post = 'P' AND {$this->periodCond('b.reg_date')} AND {$this->ageCond('b.reg_date')}) AS hiv_pos_mothers,
-              (SELECT COUNT(DISTINCT b.record) FROM b JOIN demog d ON d.record = b.record
-                WHERE b.hiv_post = 'P' AND b.on_art = '1' AND {$this->periodCond('b.reg_date')} AND {$this->ageCond('b.reg_date')}) AS hiv_pos_on_art
-        ", $bind);
+            WITH b AS ({$pncr})
+            SELECT COUNT(DISTINCT b.record) AS deliveries,
+                   COUNT(DISTINCT CASE WHEN b.place = '1' THEN b.record END) AS institutional,
+                   COUNT(DISTINCT CASE WHEN b.hiv_post = 'P' THEN b.record END) AS hiv_pos_mothers,
+                   COUNT(DISTINCT CASE WHEN b.hiv_post = 'P' AND b.on_art = '1' THEN b.record END) AS hiv_pos_on_art
+            FROM b JOIN demog d ON d.record = b.record
+            WHERE {$this->periodCond('b.reg_date')} AND {$this->ageCond('b.reg_date')}
+        ");
 
         // Service-family presence from the profile (ANC follow-up, PNC, FP after delivery)
         $anc = array_filter($profiles, fn ($p) => isset($p['families']['ANC']));
@@ -623,8 +623,8 @@ class InsightsService
         $pct = fn ($n, $d) => $d > 0 ? round($n / $d * 100, 1) : null;
 
         return [
-            'bookings' => (int) $r->bookings,
-            'bookings_hiv_known_pct' => $pct($r->bookings_hiv_known, $r->bookings),
+            'bookings' => (int) $booked->bookings,
+            'bookings_hiv_known_pct' => $pct($booked->bookings_hiv_known, $booked->bookings),
             'deliveries' => (int) $r->deliveries,
             'institutional_pct' => $pct($r->institutional, $r->deliveries),
             'hiv_pos_mothers' => (int) $r->hiv_pos_mothers,
@@ -639,13 +639,12 @@ class InsightsService
 
     private function mhPathway(): array
     {
-        [$demog, $bind] = $this->demogSql();
         $mh = $this->pivotSql(self::$P_ALL, [
             'screened' => 'mh_screening_tools', 'result' => 'mh_screening_results',
             'managed' => 'mh_management_outcome', 'substance' => 'mh_substance_identified',
         ]);
         $r = DB::selectOne("
-            WITH demog AS ({$demog}), m AS ({$mh})
+            WITH m AS ({$mh})
             SELECT COUNT(DISTINCT CASE WHEN m.screened = '1' THEN m.record END) AS screened,
                    COUNT(DISTINCT CASE WHEN m.result = 'P' THEN m.record END) AS positive,
                    COUNT(DISTINCT CASE WHEN m.result = 'P' AND m.managed IN ('R','M','B') THEN m.record END) AS positive_managed,
@@ -655,7 +654,7 @@ class InsightsService
                    COUNT(DISTINCT CASE WHEN m.substance = '1' THEN m.record END) AS substance
             FROM m JOIN demog d ON d.record = m.record
             WHERE {$this->ageAtPeriodEnd()}
-        ", $bind);
+        ");
 
         $pct = fn ($n, $d) => $d > 0 ? round($n / $d * 100, 1) : null;
 

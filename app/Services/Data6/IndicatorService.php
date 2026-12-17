@@ -43,6 +43,7 @@ class IndicatorService
             'all' => [null, null],
             default => [10, 19],
         };
+        $this->materializeDemog();
 
         return [
             'values' => array_merge(
@@ -89,9 +90,9 @@ class IndicatorService
         return $options;
     }
 
-    private function one(string $sql, array $bindings): object
+    private function one(string $sql): object
     {
-        return DB::selectOne($sql, $bindings);
+        return DB::selectOne($sql);
     }
 
     // ------------------------------------------------------------------
@@ -100,13 +101,12 @@ class IndicatorService
 
     private function accessIndicators(): array
     {
-        [$demog, $bind] = $this->demogSql();
         $enc = $this->encountersSql();
         $age = $this->ageCond('e.visit_date');
         $period = $this->periodCond('e.visit_date');
 
         $row = $this->one("
-            WITH demog AS ({$demog}), enc AS ({$enc}),
+            WITH enc AS ({$enc}),
             firsts AS (SELECT record, MIN(visit_date) AS first_visit FROM enc GROUP BY record)
             SELECT
               COUNT(DISTINCT CASE WHEN {$period} AND {$age} THEN e.record END) AS clients,
@@ -115,7 +115,7 @@ class IndicatorService
             FROM enc e
             JOIN demog d ON d.record = e.record
             JOIN firsts f ON f.record = e.record
-        ", $bind);
+        ");
 
         return [
             'access_clients' => ['value' => (int) $row->clients],
@@ -130,7 +130,6 @@ class IndicatorService
 
     private function hivTestingIndicators(): array
     {
-        [$demog, $bind] = $this->demogSql();
         $hts = $this->pivotSql(self::$P_ALL, [
             'tested' => 'hts_tested', 'test_date' => 'hts_hiv_date', 'result' => 'hts_hiv_result',
         ]);
@@ -143,9 +142,16 @@ class IndicatorService
         // supplementary set unions every documented testing entry point.
         // artr_first_hiv_test is the confirmed test that led to enrolment
         // in HIV care, so it counts as tested AND positive at that date.
-        $row = $this->one("
-            WITH demog AS ({$demog}), htsp AS ({$hts}), tests AS (
-                SELECT record, test_date, result FROM htsp t WHERE t.tested = '1'
+        $register = $this->one("
+            WITH htsp AS ({$hts})
+            SELECT COUNT(DISTINCT t.record) AS tested,
+                   COUNT(DISTINCT CASE WHEN t.result = 'P' THEN t.record END) AS positive
+            FROM htsp t JOIN demog d ON d.record = t.record
+            WHERE t.tested = '1' AND {$this->periodCond('t.test_date')} AND {$this->ageCond('t.test_date')}
+        ");
+        $all = $this->one("
+            WITH tests AS (
+                SELECT record, test_date, result FROM ({$hts}) t WHERE t.tested = '1'
                 UNION ALL
                 SELECT record, test_date, result FROM ({$sti}) t WHERE t.tested = '1'
                 UNION ALL
@@ -156,24 +162,19 @@ class IndicatorService
                 SELECT record, first_test AS test_date, 'P' AS result FROM ({$artrTest}) t
                 WHERE t.first_test REGEXP '".self::$DATE_RE."'
             )
-            SELECT
-              (SELECT COUNT(DISTINCT t.record) FROM htsp t JOIN demog d ON d.record = t.record
-                WHERE t.tested = '1' AND {$this->periodCond('t.test_date')} AND {$this->ageCond('t.test_date')}) AS tested,
-              (SELECT COUNT(DISTINCT t.record) FROM htsp t JOIN demog d ON d.record = t.record
-                WHERE t.tested = '1' AND t.result = 'P' AND {$this->periodCond('t.test_date')} AND {$this->ageCond('t.test_date')}) AS positive,
-              (SELECT COUNT(DISTINCT t.record) FROM tests t JOIN demog d ON d.record = t.record
-                WHERE {$this->periodCond('t.test_date')} AND {$this->ageCond('t.test_date')}) AS tested_all,
-              (SELECT COUNT(DISTINCT t.record) FROM tests t JOIN demog d ON d.record = t.record
-                WHERE t.result = 'P' AND {$this->periodCond('t.test_date')} AND {$this->ageCond('t.test_date')}) AS positive_all
-        ", $bind);
+            SELECT COUNT(DISTINCT t.record) AS tested,
+                   COUNT(DISTINCT CASE WHEN t.result = 'P' THEN t.record END) AS positive
+            FROM tests t JOIN demog d ON d.record = t.record
+            WHERE {$this->periodCond('t.test_date')} AND {$this->ageCond('t.test_date')}
+        ");
 
         return [
-            'hiv_tested' => ['value' => (int) $row->tested],
-            'hiv_positive' => ['value' => (int) $row->positive],
-            'hiv_positivity' => $this->rate((int) $row->positive, (int) $row->tested),
-            'hiv_tested_all' => ['value' => (int) $row->tested_all],
-            'hiv_positive_all' => ['value' => (int) $row->positive_all],
-            'hiv_positivity_all' => $this->rate((int) $row->positive_all, (int) $row->tested_all),
+            'hiv_tested' => ['value' => (int) $register->tested],
+            'hiv_positive' => ['value' => (int) $register->positive],
+            'hiv_positivity' => $this->rate((int) $register->positive, (int) $register->tested),
+            'hiv_tested_all' => ['value' => (int) $all->tested],
+            'hiv_positive_all' => ['value' => (int) $all->positive],
+            'hiv_positivity_all' => $this->rate((int) $all->positive, (int) $all->tested),
         ];
     }
 
@@ -183,7 +184,6 @@ class IndicatorService
 
     private function artIndicators(): array
     {
-        [$demog, $bind] = $this->demogSql();
         $art = $this->pivotSql(self::$P_ALL, [
             'visit_date' => 'art_review_date',
             'next_visit' => 'art_next_review_date',
@@ -201,7 +201,7 @@ class IndicatorService
         $vlNumeric = "(p.vl_result REGEXP '".self::$NUM_RE."')";
 
         $flow = $this->one("
-            WITH demog AS ({$demog}), artp AS ({$art})
+            WITH artp AS ({$art})
             SELECT
               COUNT(DISTINCT CASE WHEN p.outcome = '4' AND {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')} THEN p.record END) AS tout,
               COUNT(DISTINCT CASE WHEN p.outcome = '5' AND {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')} THEN p.record END) AS died,
@@ -210,20 +210,20 @@ class IndicatorService
               COUNT(DISTINCT CASE WHEN {$vlNumeric} AND CAST(p.vl_result AS DECIMAL(14,2)) > 1000 AND {$this->periodCond($vlDate)} AND {$this->ageCond($vlDate)} THEN p.record END) AS vl_high
             FROM artp p
             JOIN demog d ON d.record = p.record
-        ", $bind);
+        ");
 
         // AHP016: each client's latest answered result in the period.
         $vl = $this->one("
-            WITH demog AS ({$demog}), latest AS ({$this->vlLatestSql($art)})
+            WITH latest AS ({$this->vlLatestSql($art)})
             SELECT COUNT(*) AS resulted, COALESCE(SUM(l.suppressed), 0) AS suppressed
             FROM latest l
             JOIN demog d ON d.record = l.record
             WHERE {$this->ageCond('l.ref_date')}
-        ", $bind);
+        ");
 
         // AHP007: initiation per the HTS register (hts_art_init = Y).
         $init = $this->one("
-            WITH demog AS ({$demog}), htsp AS ({$hts}),
+            WITH htsp AS ({$hts}),
             inits AS (
                 SELECT record, MIN(test_date) AS init_dt
                 FROM htsp WHERE art_init = 'Y' AND test_date REGEXP '".self::$DATE_RE."'
@@ -232,18 +232,18 @@ class IndicatorService
             SELECT COUNT(*) AS initiated
             FROM inits i JOIN demog d ON d.record = i.record
             WHERE {$this->periodCond('i.init_dt')} AND {$this->ageCond('i.init_dt')}
-        ", $bind);
+        ");
 
         // AHP011: transfer-in per the kpq matrix = artr_referred.
         $ti = $this->one("
-            WITH demog AS ({$demog}), artrp AS ({$artr})
+            WITH artrp AS ({$artr})
             SELECT COUNT(DISTINCT p.record) AS ti
             FROM artrp p JOIN demog d ON d.record = p.record
             WHERE p.referred = '1' AND {$this->periodCond('p.reg_date')} AND {$this->ageCond('p.reg_date')}
-        ", $bind);
+        ");
 
         $status = $this->one("
-            WITH demog AS ({$demog}), artp AS ({$art}),
+            WITH artp AS ({$art}),
             latest AS (
                 SELECT p.*, ROW_NUMBER() OVER (PARTITION BY p.record ORDER BY p.visit_date DESC) AS rn
                 FROM artp p WHERE {$dateOk} AND p.visit_date <= '{$this->to}'
@@ -255,7 +255,7 @@ class IndicatorService
             FROM latest l
             JOIN demog d ON d.record = l.record
             WHERE l.rn = 1 AND {$this->ageAtPeriodEnd()}
-        ", $bind);
+        ");
 
         // AHP009 & AHP010 (2026-09 client-supplied methodology): both now
         // share one per-record check anchored to the client's own OI/ART
@@ -286,7 +286,7 @@ class IndicatorService
         // never returned at all, which the retrospective check alone
         // cannot - it can only see a client who came back, just late).
         $retention = $this->one("
-            WITH demog AS ({$demog}), artp AS ({$art}), artrp AS ({$artr}),
+            WITH artp AS ({$art}), artrp AS ({$artr}),
             reg AS (
                 SELECT record, MIN(reg_date) AS reg_date
                 FROM artrp WHERE reg_date REGEXP '".self::$DATE_RE."'
@@ -322,7 +322,7 @@ class IndicatorService
             JOIN reg r ON r.record = l.record
             JOIN demog d ON d.record = l.record
             WHERE DATEDIFF(l.visit_date, r.reg_date) >= 365 AND {$this->ageAtPeriodEnd()}
-        ", $bind);
+        ");
 
         return [
             'art_initiated' => ['value' => (int) $init->initiated],
@@ -346,8 +346,6 @@ class IndicatorService
 
     private function mnchIndicators(): array
     {
-        [$demog, $bind] = $this->demogSql();
-
         $ancr = $this->pivotSql(self::$P_ALL, [
             'reg_date' => 'ancr_date', 'first_booking' => 'ancr_first_booking', 'access' => 'ancr_access',
             'hiv_prior' => 'ancr_hiv_prior', 'contact_no' => 'ancr_contact_number',
@@ -373,15 +371,15 @@ class IndicatorService
         $ldCodes = config('data6_indicators.ld.codes');
 
         $ancRow = $this->one("
-            WITH demog AS ({$demog}), ancrp AS ({$ancr})
+            WITH ancrp AS ({$ancr})
             SELECT
               COUNT(DISTINCT CASE WHEN p.first_booking = '1' AND {$this->periodCond('p.reg_date')} AND {$this->ageCond('p.reg_date')} THEN p.record END) AS new_bookings,
               COUNT(DISTINCT CASE WHEN p.first_booking = '1' AND p.hiv_prior IN ('0','1') AND {$this->periodCond('p.reg_date')} AND {$this->ageCond('p.reg_date')} THEN p.record END) AS first_tested
             FROM ancrp p JOIN demog d ON d.record = p.record
-        ", $bind);
+        ");
 
         $pncrRow = $this->one("
-            WITH demog AS ({$demog}), pncrp AS ({$pncr}),
+            WITH pncrp AS ({$pncr}),
             pnc72 AS (SELECT DISTINCT m.record FROM ({$pncm}) m
                       JOIN pncrp r ON r.record = m.record
                       WHERE m.visit_date REGEXP '".self::$DATE_RE."' AND r.baby_dob REGEXP '".self::$DATE_RE."'
@@ -394,7 +392,7 @@ class IndicatorService
             FROM pncrp p
             JOIN demog d ON d.record = p.record
             LEFT JOIN pnc72 pn ON pn.record = p.record
-        ", $bind);
+        ");
 
         // AHP019: no longer gated on having a recorded delivery (pncr) - a
         // client can reach 8+ ANC contacts well before she delivers, or her
@@ -404,7 +402,7 @@ class IndicatorService
         // recorded contact number (ancr or continuing anc visits, any time)
         // reached 8. 2026-11-05, per M&E.
         $anc8Row = $this->one("
-            WITH demog AS ({$demog}), ancrp AS ({$ancr}),
+            WITH ancrp AS ({$ancr}),
             contacts AS (
                 SELECT record, MAX(CASE WHEN contact_no REGEXP '".self::$NUM_RE."' THEN CAST(contact_no AS UNSIGNED) ELSE 0 END) AS max_contact
                 FROM (
@@ -420,24 +418,29 @@ class IndicatorService
             JOIN demog d ON d.record = p.record
             LEFT JOIN contacts c ON c.record = p.record
             WHERE p.access = 'Y' AND {$this->periodCond('p.reg_date')} AND {$this->ageCond('p.reg_date')}
-        ", $bind);
+        ");
 
-        $deathRow = $this->one("
-            WITH demog AS ({$demog}), pncmp AS ({$pncm}), pncbp AS ({$pncb}),
+        $maternalRow = $this->one("
+            WITH pncmp AS ({$pncm})
+            SELECT COUNT(DISTINCT m.record) AS deaths
+            FROM pncmp m JOIN demog d ON d.record = m.record
+            WHERE m.follow_up = '5' AND {$this->periodCond('m.visit_date')}
+        ");
+
+        $neonatalRow = $this->one("
+            WITH pncbp AS ({$pncb}),
             babydob AS (SELECT record, MAX(baby_dob) AS baby_dob FROM ({$pncr}) r WHERE baby_dob REGEXP '".self::$DATE_RE."' GROUP BY record)
-            SELECT
-              (SELECT COUNT(DISTINCT m.record) FROM pncmp m JOIN demog d ON d.record = m.record
-                WHERE m.follow_up = '5' AND {$this->periodCond('m.visit_date')}) AS maternal_deaths,
-              (SELECT COUNT(*) FROM pncbp b
-                 JOIN demog d ON d.record = b.record
-                 JOIN babydob bd ON bd.record = b.record
-                WHERE b.infant_status = '6' AND {$this->periodCond('b.visit_date')}
-                  AND b.visit_date REGEXP '".self::$DATE_RE."'
-                  AND DATEDIFF(b.visit_date, bd.baby_dob) BETWEEN 0 AND 7) AS neonatal_deaths
-        ", $bind);
+            SELECT COUNT(*) AS deaths
+            FROM pncbp b
+            JOIN demog d ON d.record = b.record
+            JOIN babydob bd ON bd.record = b.record
+            WHERE b.infant_status = '6' AND {$this->periodCond('b.visit_date')}
+              AND b.visit_date REGEXP '".self::$DATE_RE."'
+              AND DATEDIFF(b.visit_date, bd.baby_dob) BETWEEN 0 AND 7
+        ");
 
         $ldRow = $this->one("
-            WITH demog AS ({$demog}), ldp AS ({$ld})
+            WITH ldp AS ({$ld})
             SELECT
               COUNT(CASE WHEN p.outcome = '{$ldCodes['preg_outcome_live']}' AND p.place = '{$ldCodes['place_institutional']}' AND {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')} THEN 1 END) AS births_inst,
               COUNT(CASE WHEN p.outcome = '{$ldCodes['preg_outcome_stillbirth']}' AND p.place = '{$ldCodes['place_institutional']}' AND {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')} THEN 1 END) AS stillbirths,
@@ -451,7 +454,7 @@ class IndicatorService
               COUNT(CASE WHEN p.hiv_status = '{$ldCodes['hiv_status_positive']}' AND p.recieve_art = '{$ldCodes['recieve_art_yes']}' AND {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')} THEN 1 END) AS on_art_delivery
             FROM ldp p
             JOIN demog d ON d.record = p.record
-        ", $bind);
+        ");
 
         // AHP027 (M&E, 2026-12-18): from the PNC mother follow-up form, not
         // Labour & Delivery. Denominator: mothers with hiv_status_at_delivery
@@ -462,12 +465,12 @@ class IndicatorService
         // "Yes" at a later one counts as retested. Must stay consistent with
         // ReportService's bf_retest rowsets.
         $bfRow = $this->one("
-            WITH demog AS ({$demog}), bf AS ({$pncmRetest})
+            WITH bf AS ({$pncmRetest})
             SELECT COUNT(DISTINCT p.record) AS negative,
                    COUNT(DISTINCT CASE WHEN p.retested = 'Y' THEN p.record END) AS retested
             FROM bf p JOIN demog d ON d.record = p.record
             WHERE p.hiv_status = 'N' AND {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')}
-        ", $bind);
+        ");
 
         return [
             'anc_new' => ['value' => (int) $ancRow->new_bookings],
@@ -479,8 +482,8 @@ class IndicatorService
             'ld_maternal_deaths' => ['value' => (int) $ldRow->maternal_deaths],
             'ld_neonatal_deaths' => ['value' => (int) $ldRow->neonatal_deaths],
             'ld_pnc_72h' => $this->rate((int) $ldRow->pnc_within_72, (int) $ldRow->deliveries),
-            'neonatal_deaths' => ['value' => (int) $deathRow->neonatal_deaths],
-            'maternal_deaths' => ['value' => (int) $deathRow->maternal_deaths],
+            'neonatal_deaths' => ['value' => (int) $neonatalRow->deaths],
+            'maternal_deaths' => ['value' => (int) $maternalRow->deaths],
             'pnc_72h' => $this->rate((int) $pncrRow->pnc_within_72, (int) $pncrRow->deliveries),
             'anc_first_tested' => $this->rate((int) $ancRow->first_tested, (int) $ancRow->new_bookings),
             'bf_retest' => $this->rate((int) $bfRow->retested, (int) $bfRow->negative),
@@ -494,8 +497,6 @@ class IndicatorService
 
     private function fpPrepIndicators(): array
     {
-        [$demog, $bind] = $this->demogSql();
-
         $fp = $this->pivotSql(self::$P_ALL, ['visit_date' => 'fp_date', 'category' => 'fp_client_category']);
         $prepr = $this->pivotSql(self::$P_ALL, [
             'reg_date' => 'prepr_date', 'screened' => 'prepr_screened', 'visit_status' => 'prepr_visit_status',
@@ -503,25 +504,25 @@ class IndicatorService
         ]);
 
         $fpRow = $this->one("
-            WITH demog AS ({$demog}), fpp AS ({$fp})
+            WITH fpp AS ({$fp})
             SELECT
               COUNT(DISTINCT CASE WHEN p.category = 'N' AND {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')} THEN p.record END) AS new_users,
               COUNT(DISTINCT CASE WHEN p.category = 'R' AND {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')} THEN p.record END) AS repeat_users
             FROM fpp p JOIN demog d ON d.record = p.record
-        ", $bind);
+        ");
 
         // kpq matrix: initiation via visit_status N (or explicit initiate flag);
         // continuing = C + N; discontinued = D - all from the PrEP register.
         $initDate = "COALESCE(NULLIF(p.start_date, ''), p.reg_date)";
         $prepRow = $this->one("
-            WITH demog AS ({$demog}), preprp AS ({$prepr})
+            WITH preprp AS ({$prepr})
             SELECT
               COUNT(DISTINCT CASE WHEN p.screened = '1' AND {$this->periodCond('p.reg_date')} AND {$this->ageCond('p.reg_date')} THEN p.record END) AS screened,
               COUNT(DISTINCT CASE WHEN (p.visit_status = 'N' OR p.initiate = '1') AND {$this->periodCond($initDate)} AND {$this->ageCond($initDate)} THEN p.record END) AS initiated,
               COUNT(DISTINCT CASE WHEN p.visit_status IN ('C', 'N') AND {$this->periodCond('p.reg_date')} AND {$this->ageCond('p.reg_date')} THEN p.record END) AS continuing,
               COUNT(DISTINCT CASE WHEN p.visit_status = 'D' AND {$this->periodCond('p.reg_date')} AND {$this->ageCond('p.reg_date')} THEN p.record END) AS discontinued
             FROM preprp p JOIN demog d ON d.record = p.record
-        ", $bind);
+        ");
 
         return [
             'fp_new' => ['value' => (int) $fpRow->new_users],
@@ -539,14 +540,13 @@ class IndicatorService
 
     private function mentalHealthIndicators(): array
     {
-        [$demog, $bind] = $this->demogSql();
         $mh = $this->pivotSql(self::$P_ALL, [
             'screened' => 'mh_screening_tools', 'result' => 'mh_screening_results',
             'managed' => 'mh_management_outcome', 'substance' => 'mh_substance_identified',
         ]);
 
         $row = $this->one("
-            WITH demog AS ({$demog}), mhp AS ({$mh})
+            WITH mhp AS ({$mh})
             SELECT
               COUNT(DISTINCT CASE WHEN p.screened = '1' THEN p.record END) AS screened,
               COUNT(DISTINCT CASE WHEN p.result = 'P' THEN p.record END) AS positive,
@@ -557,7 +557,7 @@ class IndicatorService
             FROM mhp p
             JOIN demog d ON d.record = p.record
             WHERE {$this->ageAtPeriodEnd()}
-        ", $bind);
+        ");
 
         return [
             'mh_screened' => ['value' => (int) $row->screened],
@@ -575,19 +575,18 @@ class IndicatorService
 
     private function stiIndicators(): array
     {
-        [$demog, $bind] = $this->demogSql();
         $sti = $this->pivotSql(self::$P_ALL, [
             'visit_date' => 'sti_visit_date', 'alt_date' => 'sti_date', 'treated' => 'sti_patient_treated',
         ]);
         $dt = "COALESCE(NULLIF(p.visit_date, ''), p.alt_date)";
 
         $row = $this->one("
-            WITH demog AS ({$demog}), stip AS ({$sti})
+            WITH stip AS ({$sti})
             SELECT
               COUNT(DISTINCT CASE WHEN {$this->periodCond($dt)} AND {$this->ageCond($dt)} THEN p.record END) AS screened,
               COUNT(DISTINCT CASE WHEN p.treated = '1' AND {$this->periodCond($dt)} AND {$this->ageCond($dt)} THEN p.record END) AS treated
             FROM stip p JOIN demog d ON d.record = p.record
-        ", $bind);
+        ");
 
         return [
             'sti_screened' => ['value' => (int) $row->screened],
@@ -601,22 +600,20 @@ class IndicatorService
 
     private function peerIndicators(): array
     {
-        [$demog, $bind] = $this->demogSql();
         $pls = $this->pivotSql(self::$P_ALL, [
             'session_date' => 'pls_date', 'conducted' => 'pls_session_conducted',
             'sessions' => 'pls_number', 'reached' => 'pls_ado_number', 'support' => 'pls_support_conducted',
         ]);
 
         $row = $this->one("
-            WITH demog AS ({$demog}),
-            plsp AS (SELECT DISTINCT record, session_date, inst, conducted, sessions, reached, support FROM ({$pls}) raw)
+            WITH plsp AS (SELECT DISTINCT record, session_date, inst, conducted, sessions, reached, support FROM ({$pls}) raw)
             SELECT
               SUM(CASE WHEN p.conducted = '1' AND {$this->periodCond('p.session_date')} AND p.sessions REGEXP '".self::$NUM_RE."' THEN CAST(p.sessions AS UNSIGNED) ELSE 0 END) AS sessions,
               SUM(CASE WHEN p.conducted = '1' AND {$this->periodCond('p.session_date')} AND p.reached REGEXP '".self::$NUM_RE."' THEN CAST(p.reached AS UNSIGNED) ELSE 0 END) AS reached,
               COUNT(CASE WHEN p.support = '1' AND {$this->periodCond('p.session_date')} THEN 1 END) AS support_groups
             FROM plsp p
             JOIN demog d ON d.record = p.record
-        ", $bind);
+        ");
 
         return [
             'peer_sessions' => ['value' => (int) ($row->sessions ?? 0)],
@@ -631,11 +628,10 @@ class IndicatorService
 
     private function monthlyTrend(): array
     {
-        [$demog, $bind] = $this->demogSql();
         $enc = $this->encountersSql();
 
         $rows = DB::select("
-            WITH demog AS ({$demog}), enc AS ({$enc})
+            WITH enc AS ({$enc})
             SELECT DATE_FORMAT(e.visit_date, '%Y-%m') AS month,
                    COUNT(DISTINCT e.record) AS clients,
                    COUNT(*) AS visits
@@ -644,18 +640,17 @@ class IndicatorService
             WHERE {$this->periodCond('e.visit_date')} AND {$this->ageCond('e.visit_date')}
             GROUP BY DATE_FORMAT(e.visit_date, '%Y-%m')
             ORDER BY month
-        ", $bind);
+        ");
 
         return array_map(fn ($r) => ['month' => $r->month, 'clients' => (int) $r->clients, 'visits' => (int) $r->visits], $rows);
     }
 
     private function facilityBreakdown(): array
     {
-        [$demog, $bind] = $this->demogSql();
         $enc = $this->encountersSql();
 
         $rows = DB::select("
-            WITH demog AS ({$demog}), enc AS ({$enc})
+            WITH enc AS ({$enc})
             SELECT COALESCE(d.facility, 'Unknown') AS facility,
                    COUNT(DISTINCT e.record) AS clients
             FROM enc e
@@ -663,7 +658,7 @@ class IndicatorService
             WHERE {$this->periodCond('e.visit_date')} AND {$this->ageCond('e.visit_date')}
             GROUP BY d.facility
             ORDER BY clients DESC
-        ", $bind);
+        ");
 
         return array_map(fn ($r) => ['facility' => $r->facility, 'clients' => (int) $r->clients], $rows);
     }

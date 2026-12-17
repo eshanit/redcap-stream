@@ -12,7 +12,7 @@ use InvalidArgumentException;
  *
  * Approach: each indicator has a detail rowset (record + reference date +
  * optional flag/value columns); one SQL query fetches the rows joined to
- * the demographics dimension, and the buckets are aggregated in PHP.
+ * the demographics dimension (built once per report), and the buckets are aggregated in PHP.
  * Adolescent filter (10-19 at the reference date) always applies.
  */
 class ReportService
@@ -47,6 +47,7 @@ class ReportService
         $this->to = $to;
         $this->district = $district;
         $this->facility = $facility;
+        $this->materializeDemog();
 
         $out = [];
         foreach (config('data6_indicators.indicators') as $meta) {
@@ -77,6 +78,7 @@ class ReportService
         if ($meta === null) {
             return null;
         }
+        $this->materializeDemog();
 
         return $this->indicatorReport($meta, withTrend: true);
     }
@@ -174,7 +176,6 @@ class ReportService
      */
     private function detailRows(string $rowset, array $opt): array
     {
-        [$demog, $bind] = $this->demogSql();
         $noPeriod = $opt['no_period'] ?? false;
         $refExpr = $noPeriod ? "'{$this->to}'" : 'b.ref_date';
         $period = ($noPeriod || ($opt['skip_period'] ?? false)) ? '1 = 1' : $this->periodCond('b.ref_date');
@@ -184,7 +185,7 @@ class ReportService
         $instCol = ($opt['instrument'] ?? false) ? ', b.instrument' : '';
 
         $rows = DB::select("
-            WITH demog AS ({$demog}), base AS ({$rowset})
+            WITH base AS ({$rowset})
             SELECT b.record,
                    b.ref_date,
                    COALESCE(NULLIF(d.facility, ''), 'Unknown') AS facility,
@@ -199,7 +200,7 @@ class ReportService
             FROM base b
             JOIN demog d ON d.record = b.record
             WHERE {$period} AND {$age}
-        ", $bind);
+        ");
 
         return array_map(function ($r) {
             $row = (array) $r;
@@ -411,12 +412,11 @@ class ReportService
 
     private function dimUniverse(string $col): array
     {
-        [$demog, $bind] = $this->demogSql();
         $rows = DB::select("
             SELECT DISTINCT COALESCE(NULLIF({$col}, ''), 'Unknown') AS label
-            FROM ({$demog}) d
+            FROM demog d
             ORDER BY label
-        ", $bind);
+        ");
 
         return array_column($rows, 'label');
     }

@@ -2,6 +2,8 @@
 
 namespace App\Services\Data6;
 
+use Illuminate\Support\Facades\DB;
+
 /**
  * Shared SQL building blocks for the data6 indicator engine and report
  * builder. The host class must define these properties before calling:
@@ -90,6 +92,24 @@ trait QueryFragments
                 ) demog {$whereSql}";
 
         return [$sql, $bindings];
+    }
+
+    /**
+     * Build demogSql() once into an indexed temporary table named `demog`,
+     * using the filters currently set on the host class. demogSql() costs
+     * 2-3s, so embedding it in every query of a multi-query report dominated
+     * the run time. Call again whenever the filters change.
+     *
+     * MySQL cannot reference a TEMPORARY table more than once in one query
+     * ("Can't reopen table"), and MariaDB (local dev) will not warn about it:
+     * keep to a single `demog` reference per query.
+     */
+    protected function materializeDemog(): void
+    {
+        [$demogSql, $bind] = $this->demogSql();
+        DB::statement('DROP TEMPORARY TABLE IF EXISTS demog');
+        DB::statement("CREATE TEMPORARY TABLE demog AS {$demogSql}", $bind);
+        DB::statement('ALTER TABLE demog ADD INDEX (record)');
     }
 
     /**

@@ -55,20 +55,24 @@ class SummaryService
 
     public function compute(): array
     {
-        $demog = $this->demogSql();
+        // demogSql() costs several seconds and nine queries below need it, so
+        // it is built once. MySQL cannot reference a TEMPORARY table twice in
+        // one query: keep to a single `demog` reference in each.
+        DB::statement('DROP TEMPORARY TABLE IF EXISTS demog');
+        DB::statement('CREATE TEMPORARY TABLE demog AS '.$this->demogSql());
 
         return [
-            'headline' => $this->headline($demog),
-            'by_facility' => $this->groupedCount($demog, 'facility'),
-            'by_district' => $this->groupedCount($demog, 'district'),
-            'by_district_facility' => $this->groupedCountByTwo($demog, 'district', 'facility'),
-            'age_bands' => $this->ageBands($demog),
-            'by_profile' => $this->decodedCount($demog, 'profile', self::PROFILE),
-            'by_education' => $this->decodedCount($demog, 'education', self::EDUCATION),
-            'by_marital' => $this->decodedCount($demog, 'marital', self::MARITAL),
+            'headline' => $this->headline(),
+            'by_facility' => $this->groupedCount('facility'),
+            'by_district' => $this->groupedCount('district'),
+            'by_district_facility' => $this->groupedCountByTwo('district', 'facility'),
+            'age_bands' => $this->ageBands(),
+            'by_profile' => $this->decodedCount('profile', self::PROFILE),
+            'by_education' => $this->decodedCount('education', self::EDUCATION),
+            'by_marital' => $this->decodedCount('marital', self::MARITAL),
             'service_utilisation' => $this->serviceUtilisation(),
             'first_seen_trend' => $this->firstSeenTrend(),
-            'data_quality' => $this->dataQuality($demog),
+            'data_quality' => $this->dataQuality(),
         ];
     }
 
@@ -117,10 +121,9 @@ class SummaryService
                 LEFT JOIN ({$new}) n ON n.record = r.record";
     }
 
-    private function headline(string $demog): array
+    private function headline(): array
     {
         $row = DB::selectOne("
-            WITH demog AS ({$demog})
             SELECT COUNT(*) AS total,
                    COUNT(DISTINCT facility) AS facilities,
                    COUNT(DISTINCT district) AS districts,
@@ -155,10 +158,9 @@ class SummaryService
         ];
     }
 
-    private function groupedCount(string $demog, string $column): array
+    private function groupedCount(string $column): array
     {
         $rows = DB::select("
-            WITH demog AS ({$demog})
             SELECT COALESCE(NULLIF({$column}, ''), 'Unknown') AS label, COUNT(*) AS n
             FROM demog GROUP BY label ORDER BY n DESC
         ");
@@ -167,10 +169,9 @@ class SummaryService
     }
 
     /** District > facility client counts, for the Overview treemap. */
-    private function groupedCountByTwo(string $demog, string $outer, string $inner): array
+    private function groupedCountByTwo(string $outer, string $inner): array
     {
         $rows = DB::select("
-            WITH demog AS ({$demog})
             SELECT COALESCE(NULLIF({$outer}, ''), 'Unknown') AS outer_label,
                    COALESCE(NULLIF({$inner}, ''), 'Unknown') AS inner_label,
                    COUNT(*) AS n
@@ -180,9 +181,9 @@ class SummaryService
         return array_map(fn ($r) => ['district' => $r->outer_label, 'facility' => $r->inner_label, 'count' => (int) $r->n], $rows);
     }
 
-    private function decodedCount(string $demog, string $column, array $map): array
+    private function decodedCount(string $column, array $map): array
     {
-        $rows = $this->groupedCount($demog, $column);
+        $rows = $this->groupedCount($column);
 
         return array_map(fn ($r) => [
             'label' => $map[$r['label']] ?? ($r['label'] === 'Unknown' ? 'Not recorded' : $r['label']),
@@ -190,10 +191,9 @@ class SummaryService
         ], $rows);
     }
 
-    private function ageBands(string $demog): array
+    private function ageBands(): array
     {
         $rows = DB::select("
-            WITH demog AS ({$demog})
             SELECT CASE
                      WHEN dob IS NULL OR dob NOT REGEXP '".self::DATE_RE."' THEN 'Unknown'
                      WHEN TIMESTAMPDIFF(YEAR, dob, CURDATE()) < 5 THEN 'Under 5'
@@ -260,10 +260,9 @@ class SummaryService
         return array_map(fn ($r) => ['month' => $r->month, 'count' => (int) $r->n], $rows);
     }
 
-    private function dataQuality(string $demog): array
+    private function dataQuality(): array
     {
         $row = DB::selectOne("
-            WITH demog AS ({$demog})
             SELECT
               SUM(dob IS NULL OR dob = '') AS missing_dob,
               SUM(dob IS NOT NULL AND dob <> '' AND dob NOT REGEXP '".self::DATE_RE."') AS invalid_dob,
