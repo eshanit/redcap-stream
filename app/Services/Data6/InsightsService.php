@@ -423,14 +423,18 @@ class InsightsService
                 WHERE x.dt >= DATE_SUB(p.pos_date, INTERVAL 30 DAY)
                 GROUP BY x.record
             ),
-            vl AS (
+            vl_ranked AS (
                 SELECT v.record,
-                       MAX(v.vl_detected IN ('0', '1')) AS vl_resulted,
-                       MAX(v.vl_detected IN ('0', '1') AND (v.vl_detected = '0' OR (v.vl_result REGEXP '".self::$NUM_RE."' AND CAST(v.vl_result AS DECIMAL(14,2)) <= 1000))) AS suppressed
+                       CASE WHEN {$this->vlSuppressedCond('v')} THEN 1 ELSE 0 END AS suppressed,
+                       ROW_NUMBER() OVER (
+                         PARTITION BY v.record
+                         ORDER BY COALESCE(NULLIF(v.vl_date, ''), v.visit_date) DESC, v.visit_date DESC, v.inst DESC, v.vl_detected DESC, v.vl_result DESC
+                       ) AS rn
                 FROM ({$art}) v JOIN pos p ON p.record = v.record
-                WHERE COALESCE(NULLIF(v.vl_date, ''), v.visit_date) >= p.pos_date
-                GROUP BY v.record
-            )
+                WHERE v.vl_detected IN ('0', '1')
+                  AND COALESCE(NULLIF(v.vl_date, ''), v.visit_date) >= p.pos_date
+            ),
+            vl AS (SELECT record, 1 AS vl_resulted, suppressed FROM vl_ranked WHERE rn = 1)
             SELECT (SELECT COUNT(*) FROM tested) AS tested_total,
                    p.record, p.pos_date, p.hts_init, a.first_art,
                    COALESCE(vl.vl_resulted, 0) AS vl_resulted, COALESCE(vl.suppressed, 0) AS suppressed,
@@ -513,7 +517,7 @@ class InsightsService
             'time_to_art' => array_map(fn ($k, $v) => ['label' => $k, 'count' => $v], array_keys($timeBuckets), $timeBuckets),
             'time_to_art_distribution' => $this->fiveNumberSummary($days),
             'linkage_by' => $dimRows,
-            'note' => 'Linkage = an OI/ART registration or visit on/after the positive test (30-day tolerance for entry-date discrepancies), or ART initiation recorded in the HTS register. Positive = first positive result in the period across HTS, STI, PrEP, ANC and OI/ART registers. Viral load result = art_vl_detected answered (0 or 1) on/after the positive test; suppressed = target not detected, or a numeric result of 1000 copies/mL or less (same rule as AHP016).',
+            'note' => 'Linkage = an OI/ART registration or visit on/after the positive test (30-day tolerance for entry-date discrepancies), or ART initiation recorded in the HTS register. Positive = first positive result in the period across HTS, STI, PrEP, ANC and OI/ART registers. Viral load result = art_vl_detected answered (0 or 1) on/after the positive test; suppressed = the latest such result is target not detected, or a numeric result of 1000 copies/mL or less (same rule as AHP016).',
         ];
     }
 

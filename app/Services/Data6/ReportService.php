@@ -626,9 +626,8 @@ class ReportService
             'art_vl_tnd' => ['mode' => 'distinct',
                 'sql' => "SELECT record, {$vlDate} AS ref_date FROM ({$art()}) p WHERE p.vl_done = '1' AND p.vl_detected = '0'"],
             'art_vl_suppressed' => ['mode' => 'rate_pair',
-                'num' => "SELECT record, {$vlDate} AS ref_date FROM ({$art()}) p
-                          WHERE p.vl_detected IN ('0', '1') AND (p.vl_detected = '0' OR (p.vl_result REGEXP '{$numRe}' AND CAST(p.vl_result AS DECIMAL(14,2)) <= 1000))",
-                'den' => "SELECT record, {$vlDate} AS ref_date FROM ({$art()}) p WHERE p.vl_detected IN ('0', '1')"],
+                'num' => "SELECT record, ref_date FROM ({$this->vlLatestSql($art())}) v WHERE v.suppressed = 1",
+                'den' => "SELECT record, ref_date FROM ({$this->vlLatestSql($art())}) v"],
             'art_vl_high' => ['mode' => 'distinct',
                 'sql' => "SELECT record, {$vlDate} AS ref_date FROM ({$art()}) p
                           WHERE p.vl_result REGEXP '{$numRe}' AND CAST(p.vl_result AS DECIMAL(14,2)) > 1000"],

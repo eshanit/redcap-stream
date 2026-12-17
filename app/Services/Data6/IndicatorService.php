@@ -207,11 +207,18 @@ class IndicatorService
               COUNT(DISTINCT CASE WHEN p.outcome = '5' AND {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')} THEN p.record END) AS died,
               COUNT(DISTINCT CASE WHEN p.vl_done = '1' AND {$this->periodCond($vlDate)} AND {$this->ageCond($vlDate)} THEN p.record END) AS vl_tested,
               COUNT(DISTINCT CASE WHEN p.vl_done = '1' AND p.vl_detected = '0' AND {$this->periodCond($vlDate)} AND {$this->ageCond($vlDate)} THEN p.record END) AS tnd,
-              COUNT(DISTINCT CASE WHEN p.vl_detected IN ('0', '1') AND {$this->periodCond($vlDate)} AND {$this->ageCond($vlDate)} THEN p.record END) AS vl_resulted,
-              COUNT(DISTINCT CASE WHEN p.vl_detected IN ('0', '1') AND (p.vl_detected = '0' OR ({$vlNumeric} AND CAST(p.vl_result AS DECIMAL(14,2)) <= 1000)) AND {$this->periodCond($vlDate)} AND {$this->ageCond($vlDate)} THEN p.record END) AS suppressed,
               COUNT(DISTINCT CASE WHEN {$vlNumeric} AND CAST(p.vl_result AS DECIMAL(14,2)) > 1000 AND {$this->periodCond($vlDate)} AND {$this->ageCond($vlDate)} THEN p.record END) AS vl_high
             FROM artp p
             JOIN demog d ON d.record = p.record
+        ", $bind);
+
+        // AHP016: each client's latest answered result in the period.
+        $vl = $this->one("
+            WITH demog AS ({$demog}), latest AS ({$this->vlLatestSql($art)})
+            SELECT COUNT(*) AS resulted, COALESCE(SUM(l.suppressed), 0) AS suppressed
+            FROM latest l
+            JOIN demog d ON d.record = l.record
+            WHERE {$this->ageCond('l.ref_date')}
         ", $bind);
 
         // AHP007: initiation per the HTS register (hts_art_init = Y).
@@ -327,7 +334,7 @@ class IndicatorService
             'art_died' => ['value' => (int) $flow->died],
             'art_vl_tested' => ['value' => (int) $flow->vl_tested],
             'art_vl_tnd' => ['value' => (int) $flow->tnd],
-            'art_vl_suppressed' => $this->rate((int) $flow->suppressed, (int) $flow->vl_resulted),
+            'art_vl_suppressed' => $this->rate((int) $vl->suppressed, (int) $vl->resulted),
             'art_vl_high' => ['value' => (int) $flow->vl_high],
         ];
     }

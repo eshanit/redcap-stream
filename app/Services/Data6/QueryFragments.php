@@ -139,6 +139,35 @@ trait QueryFragments
         return "SELECT DISTINCT {$columns} FROM (".implode("\nUNION ALL\n", $perProject).') u';
     }
 
+    /** AHP016 suppression rule for one pivoted OI/ART row: TND, or a numeric result of 1000 copies/mL or less. */
+    protected function vlSuppressedCond(string $alias): string
+    {
+        return "({$alias}.vl_detected = '0' OR ({$alias}.vl_result REGEXP '".self::$NUM_RE."' AND CAST({$alias}.vl_result AS DECIMAL(14,2)) <= 1000))";
+    }
+
+    /**
+     * AHP016: one row per client (record, ref_date, suppressed) - their
+     * LATEST row in the period with art_vl_detected answered (0 or 1).
+     * Confirmed 2026-12-17: the latest result in the period is the one that
+     * counts. Expects the $art pivot to expose visit_date, vl_date,
+     * vl_detected and vl_result. Age is applied by the caller, at ref_date.
+     */
+    protected function vlLatestSql(string $art): string
+    {
+        $vlDate = "COALESCE(NULLIF(p.vl_date, ''), p.visit_date)";
+
+        return "SELECT r.record, r.ref_date, r.suppressed FROM (
+                    SELECT p.record, {$vlDate} AS ref_date,
+                           CASE WHEN {$this->vlSuppressedCond('p')} THEN 1 ELSE 0 END AS suppressed,
+                           ROW_NUMBER() OVER (
+                             PARTITION BY p.record
+                             ORDER BY {$vlDate} DESC, p.visit_date DESC, p.inst DESC, p.vl_detected DESC, p.vl_result DESC
+                           ) AS rn
+                    FROM ({$art}) p
+                    WHERE p.vl_detected IN ('0', '1') AND {$this->periodCond($vlDate)}
+                ) r WHERE r.rn = 1";
+    }
+
     /** Age-at-date condition against the demog alias `d`. */
     protected function ageCond(string $dateExpr): string
     {
