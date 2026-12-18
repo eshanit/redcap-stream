@@ -470,6 +470,7 @@ class ReportService
         $pncr = fn () => $this->pivotSql(self::$P_ALL, ['reg_date' => 'pncr_date', 'place' => 'pncr_place_of_delivery', 'baby_dob' => 'pncr_date_of_birth']);
         $pncm = fn () => $this->pivotSql(self::$P_ALL, ['visit_date' => 'pncm_visit_date', 'follow_up' => 'pncm_mother_follow_up', 'hiv_tested' => 'pncm_hiv_tested']);
         $pncb = fn () => $this->pivotSql(self::$P_ALL, ['visit_date' => 'pncb_visit_date', 'infant_status' => 'pncb_infant_follow_ups']);
+        $pncmRetest = fn () => $this->pivotSql(self::$P_ALL, ['visit_date' => 'pncm_visit_date', 'hiv_status' => 'hiv_status_at_delivery', 'retested' => 'mother_recieve_hiv_test']);
         $fp = fn () => $this->pivotSql(self::$P_ALL, ['visit_date' => 'fp_date', 'category' => 'fp_client_category']);
         $prepr = fn () => $this->pivotSql(self::$P_ALL, ['reg_date' => 'prepr_date', 'screened' => 'prepr_screened', 'visit_status' => 'prepr_visit_status', 'initiate' => 'prepr_prep_initiate', 'start_date' => 'prepr_prep_start_date']);
         $mh = fn () => $this->pivotSql(self::$P_ALL, ['screened' => 'mh_screening_tools', 'result' => 'mh_screening_results', 'managed' => 'mh_management_outcome', 'substance' => 'mh_substance_identified']);
@@ -683,11 +684,13 @@ class ReportService
             'anc_first_tested' => ['mode' => 'rate_flag',
                 'sql' => "SELECT record, reg_date AS ref_date, CASE WHEN hiv_prior IN ('0','1') THEN 1 ELSE 0 END AS flag
                           FROM ({$ancr()}) p WHERE p.first_booking = '1'"],
+            // AHP027 (M&E, 2026-12-18): PNC mother follow-up form. Must stay
+            // consistent with IndicatorService::mnchIndicators().
             'bf_retest' => ['mode' => 'rate_pair',
-                'num' => "SELECT p.record, p.visit_date AS ref_date FROM ({$ld()}) p
-                          WHERE p.hiv_status = '{$ldCodes['hiv_status_negative']}' AND p.hiv_test_bf = '{$ldCodes['hiv_test_bf_yes']}'",
-                'den' => "SELECT p.record, p.visit_date AS ref_date FROM ({$ld()}) p
-                          WHERE p.hiv_status = '{$ldCodes['hiv_status_negative']}'"],
+                'num' => "SELECT p.record, p.visit_date AS ref_date FROM ({$pncmRetest()}) p
+                          WHERE p.hiv_status = 'N' AND p.retested = 'Y'",
+                'den' => "SELECT p.record, p.visit_date AS ref_date FROM ({$pncmRetest()}) p
+                          WHERE p.hiv_status = 'N'"],
             'art_at_delivery' => ['mode' => 'rate_flag',
                 'sql' => "SELECT p.record, p.visit_date AS ref_date, CASE WHEN p.recieve_art = '{$ldCodes['recieve_art_yes']}' THEN 1 ELSE 0 END AS flag
                           FROM ({$ld()}) p WHERE p.hiv_status = '{$ldCodes['hiv_status_positive']}'"],

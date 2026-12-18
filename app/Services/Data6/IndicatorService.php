@@ -361,6 +361,9 @@ class IndicatorService
             'visit_date' => 'pncm_visit_date', 'follow_up' => 'pncm_mother_follow_up', 'hiv_tested' => 'pncm_hiv_tested',
         ]);
         $pncb = $this->pivotSql(self::$P_ALL, ['visit_date' => 'pncb_visit_date', 'infant_status' => 'pncb_infant_follow_ups']);
+        $pncmRetest = $this->pivotSql(self::$P_ALL, [
+            'visit_date' => 'pncm_visit_date', 'hiv_status' => 'hiv_status_at_delivery', 'retested' => 'mother_recieve_hiv_test',
+        ]);
         $ld = $this->pivotSql(self::$P_ALL, [
             'visit_date' => 'ld_date', 'outcome' => 'ld_preg_outcome', 'place' => 'ld_delivery_place_2',
             'mother_die' => 'ld_mother_die', 'newborn_die' => 'ld_newborn_die', 'pnc' => 'ld_postnatal_care',
@@ -444,12 +447,26 @@ class IndicatorService
               COUNT(CASE WHEN p.newborn_die = '{$ldCodes['newborn_die_yes']}' AND {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')} THEN 1 END) AS neonatal_deaths,
               COUNT(CASE WHEN {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')} THEN 1 END) AS deliveries,
               COUNT(CASE WHEN p.pnc = '{$ldCodes['postnatal_care_yes']}' AND {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')} THEN 1 END) AS pnc_within_72,
-              COUNT(DISTINCT CASE WHEN p.hiv_status = '{$ldCodes['hiv_status_negative']}' AND {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')} THEN p.record END) AS bf_denom,
-              COUNT(DISTINCT CASE WHEN p.hiv_status = '{$ldCodes['hiv_status_negative']}' AND p.hiv_test_bf = '{$ldCodes['hiv_test_bf_yes']}' AND {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')} THEN p.record END) AS bf_numer,
               COUNT(CASE WHEN p.hiv_status = '{$ldCodes['hiv_status_positive']}' AND {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')} THEN 1 END) AS hiv_pos_deliveries,
               COUNT(CASE WHEN p.hiv_status = '{$ldCodes['hiv_status_positive']}' AND p.recieve_art = '{$ldCodes['recieve_art_yes']}' AND {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')} THEN 1 END) AS on_art_delivery
             FROM ldp p
             JOIN demog d ON d.record = p.record
+        ", $bind);
+
+        // AHP027 (M&E, 2026-12-18): from the PNC mother follow-up form, not
+        // Labour & Delivery. Denominator: mothers with hiv_status_at_delivery
+        // = N on a follow-up dated in the period. Numerator: those of them
+        // with mother_recieve_hiv_test = Y ("Did the mother receive an HIV
+        // test during the breastfeeding period?") on such a follow-up. Each
+        // mother is counted once, so a mother answered "No" at one visit and
+        // "Yes" at a later one counts as retested. Must stay consistent with
+        // ReportService's bf_retest rowsets.
+        $bfRow = $this->one("
+            WITH demog AS ({$demog}), bf AS ({$pncmRetest})
+            SELECT COUNT(DISTINCT p.record) AS negative,
+                   COUNT(DISTINCT CASE WHEN p.retested = 'Y' THEN p.record END) AS retested
+            FROM bf p JOIN demog d ON d.record = p.record
+            WHERE p.hiv_status = 'N' AND {$this->periodCond('p.visit_date')} AND {$this->ageCond('p.visit_date')}
         ", $bind);
 
         return [
@@ -466,7 +483,7 @@ class IndicatorService
             'maternal_deaths' => ['value' => (int) $deathRow->maternal_deaths],
             'pnc_72h' => $this->rate((int) $pncrRow->pnc_within_72, (int) $pncrRow->deliveries),
             'anc_first_tested' => $this->rate((int) $ancRow->first_tested, (int) $ancRow->new_bookings),
-            'bf_retest' => $this->rate((int) $ldRow->bf_numer, (int) $ldRow->bf_denom),
+            'bf_retest' => $this->rate((int) $bfRow->retested, (int) $bfRow->negative),
             'art_at_delivery' => $this->rate((int) $ldRow->on_art_delivery, (int) $ldRow->hiv_pos_deliveries),
         ];
     }
